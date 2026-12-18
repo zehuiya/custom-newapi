@@ -1,0 +1,40 @@
+service/no_cache_usage.go
+  s_10d0b4cbf278c6::t_bb89e38ae424a5 49,88-98,126
+relay/channel/openai/relay_openai_test.go
+  s_10d0b4cbf278c6::t_7e2af4cd7fb9a6 302-310,314-326,329-341,344-351,368-371
+  s_10d0b4cbf278c6::t_f7e907a881fa94 311-313,327-328,342-343
+  s_10d0b4cbf278c6::t_2d04d172cd9ed5 352-354,365-367
+  s_0dfc11179e0143::t_69e1c152405c06 355-364
+service/no_cache_usage_test.go
+  s_10d0b4cbf278c6::t_dc4bb410a203fd 190-192,194-195,197-198,200,202,205-216,289-291,294-297,301-304,306-310,318-324,326-327
+  s_10d0b4cbf278c6::t_f7e907a881fa94 298-300
+  s_10d0b4cbf278c6::t_bf1ee1b54a1f2e 311-316
+  s_10d0b4cbf278c6::t_fdaad83b866ee0 305,317,325
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "b45e36cad1ec2c66834530df8ae254c8316feaf1",
+  "prompts": {},
+  "logical_commit_id": "b45e36cad1ec2c66834530df8ae254c8316feaf1",
+  "sessions": {
+    "s_0dfc11179e0143": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27ee3-c9f5-7891-b9f6-54fe64a8a3b7",
+        "model": "unknown"
+      },
+      "human_author": "xieqingxing <xieqingxing@bigo.sg>"
+    },
+    "s_10d0b4cbf278c6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "019e9112-50c3-7ed0-8ba6-bfbe99f02c65",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "xieqingxing <xieqingxing@bigo.sg>",
+      "total_additions": 1440,
+      "total_deletions": 781
+    }
+  }
+}
