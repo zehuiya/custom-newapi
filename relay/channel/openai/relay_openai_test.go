@@ -299,6 +299,76 @@ func TestOpenaiHandlerSyntheticCacheOverrideRewritesLowerUpstreamCache(t *testin
 	require.Equal(t, 8500, body.Usage.PromptTokensDetails.CachedTokens)
 }
 
+func TestOpenAICacheReductionPreservesInputInResponseAndSettlement(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	const chat = `{"id":"chatcmpl-test","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":20,"total_tokens":1020,"prompt_tokens_details":{"cached_tokens":900}}}`
+	const responses = `{"id":"resp-test","object":"response","output":[],"usage":{"input_tokens":1000,"output_tokens":20,"total_tokens":1020,"input_tokens_details":{"cached_tokens":900}}}`
+	for _, tt := range []struct {
+		name    string
+		path    string
+		body    string
+		handler func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{"chat", "/v1/chat/completions", chat, OpenaiHandler},
+		{"chat stream", "/v1/chat/completions", "data: " + chat + "\n\ndata: [DONE]\n\n", OaiStreamHandler},
+		{"responses", "/v1/responses", responses, OaiResponsesHandler},
+		{"responses stream", "/v1/responses", `data: {"type":"response.completed","response":` + responses + "}\n\ndata: [DONE]\n\n", OaiResponsesStreamHandler},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, tt.path, nil)
+			percentage := 5
+			info := &relaycommon.RelayInfo{
+				RelayFormat:        types.RelayFormatOpenAI,
+				RelayMode:          relayconstant.RelayModeChatCompletions,
+				ShouldIncludeUsage: true,
+				ChannelMeta: &relaycommon.ChannelMeta{
+					ChannelSetting: dto.ChannelSettings{CacheReductionEnabled: true, CacheReductionPercentage: &percentage},
+				},
+			}
+			input := "prompt_tokens"
+			if tt.path == "/v1/responses" {
+				info.RelayFormat = types.RelayFormatOpenAIResponses
+				info.RelayMode = relayconstant.RelayModeResponses
+				input = "input_tokens"
+			}
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(tt.body)),
+			}
+			usage, err := tt.handler(c, info, resp)
+			require.Nil(t, err)
+			require.NotNil(t, usage)
+			require.False(t, service.NormalizeNoCacheUsageForRelay(c, info, usage))
+			require.Equal(t, 1000, usage.PromptTokens)
+			require.Equal(t, 855, usage.PromptTokensDetails.CachedTokens)
+			require.Equal(t, 1020, usage.TotalTokens)
+
+			var reported gjson.Result
+			for _, line := range strings.Split(w.Body.String(), "\n") {
+				data := strings.TrimPrefix(line, "data: ")
+				reported = gjson.Get(data, "usage")
+				if !reported.Exists() {
+					reported = gjson.Get(data, "response.usage")
+				}
+				if reported.Exists() {
+					break
+				}
+			}
+			require.True(t, reported.Exists())
+			require.Equal(t, int64(1000), reported.Get(input).Int())
+			require.Equal(t, int64(855), reported.Get(input+"_details.cached_tokens").Int())
+			require.Equal(t, int64(1020), reported.Get("total_tokens").Int())
+		})
+	}
+}
+
 func TestOpenaiHandlerNoCacheMovesCacheReadIntoInputInResponse(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()

@@ -46,7 +46,7 @@ func setCacheReadTokensOnUsage(usage *dto.Usage, cacheReadTokens int) {
 	}
 }
 
-func reduceCacheUsage(usage *dto.Usage, percentage int) bool {
+func reduceCacheUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage, percentage int) bool {
 	if percentage <= 0 || percentage > 100 {
 		return false
 	}
@@ -85,13 +85,20 @@ func reduceCacheUsage(usage *dto.Usage, percentage int) bool {
 
 	originalPromptTokens := usage.PromptTokens
 	originalInputTokens := usage.InputTokens
-	usage.PromptTokens += reducedTokens
-	if usage.InputTokens > 0 {
-		usage.InputTokens += reducedTokens
+	// OpenAI already counts cache reads in the input total. Only Claude-style
+	// usage needs to move the reduced reads into its separate uncached input.
+	separateCache := usageSemanticFromUsage(relayInfo, usage) == "anthropic" || isLegacyClaudeDerivedOpenAIUsage(relayInfo, usage)
+	if separateCache {
+		usage.PromptTokens += reducedTokens
+		if usage.InputTokens > 0 {
+			usage.InputTokens += reducedTokens
+		}
+	}
+	if separateCache || usage.TotalTokens == 0 {
+		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
 	remainingCacheTokens := cacheReadTokens - reducedTokens
 	setCacheReadTokensOnUsage(usage, remainingCacheTokens)
-	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	usage.CacheReductionState = &dto.CacheReductionUsageState{
 		Percentage:              percentage,
 		OriginalPromptTokens:    originalPromptTokens,
@@ -116,7 +123,7 @@ func AdjustCacheUsageForRelay(ctx *gin.Context, relayInfo *relaycommon.RelayInfo
 	}
 
 	if setting.CacheReductionEnabled {
-		return reduceCacheUsage(usage, setting.GetCacheReductionPercentage())
+		return reduceCacheUsage(relayInfo, usage, setting.GetCacheReductionPercentage())
 	}
 	if !setting.NoCacheEnabled {
 		return false

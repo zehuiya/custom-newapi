@@ -187,29 +187,33 @@ func TestNormalizeNoCacheUsageForRelayTieredParamsTreatCacheReadAsPrompt(t *test
 	require.Equal(t, 0.0, params.CR)
 }
 
-func TestAdjustCacheUsageForRelayReducesCacheByConfiguredPercentage(t *testing.T) {
-	percentage := 10
+func TestAdjustCacheUsageForRelayOpenAIKeepsTotalInput(t *testing.T) {
+	percentage := 5
+	info := cacheReductionRelayInfo(&percentage, types.RelayFormatOpenAI)
 	usage := &dto.Usage{
-		PromptTokens:         1000,
-		InputTokens:          1000,
+		PromptTokens:         65509,
+		InputTokens:          65509,
 		CompletionTokens:     100,
-		TotalTokens:          1100,
-		PromptCacheHitTokens: 900,
+		TotalTokens:          65609,
+		PromptCacheHitTokens: 65280,
 		PromptTokensDetails: dto.InputTokenDetails{
-			CachedTokens: 900,
+			CachedTokens: 65280,
 		},
-		InputTokensDetails: &dto.InputTokenDetails{CachedTokens: 900},
+		InputTokensDetails: &dto.InputTokenDetails{CachedTokens: 65280},
 	}
 
-	changed := AdjustCacheUsageForRelay(nil, cacheReductionRelayInfo(&percentage, types.RelayFormatOpenAI), usage)
+	require.True(t, AdjustCacheUsageForRelay(nil, info, usage))
+	require.False(t, AdjustCacheUsageForRelay(nil, info, usage))
+	require.Equal(t, 65509, usage.PromptTokens)
+	require.Equal(t, 65509, usage.InputTokens)
+	require.Equal(t, 62016, usage.PromptTokensDetails.CachedTokens)
+	require.Equal(t, 62016, usage.InputTokensDetails.CachedTokens)
+	require.Equal(t, 62016, usage.PromptCacheHitTokens)
+	require.Equal(t, 65609, usage.TotalTokens)
 
-	require.True(t, changed)
-	require.Equal(t, 1090, usage.PromptTokens)
-	require.Equal(t, 1090, usage.InputTokens)
-	require.Equal(t, 810, usage.PromptTokensDetails.CachedTokens)
-	require.Equal(t, 810, usage.InputTokensDetails.CachedTokens)
-	require.Equal(t, 810, usage.PromptCacheHitTokens)
-	require.Equal(t, 1190, usage.TotalTokens)
+	params := BuildTieredTokenParams(usage, false, billingexpr.UsedVars(`tier("base", p + cr * 0.1)`))
+	require.Equal(t, 3493.0, params.P)
+	require.Equal(t, 62016.0, params.CR)
 }
 
 func TestAdjustCacheUsageForRelayUsesDefaultTenPercent(t *testing.T) {
@@ -282,10 +286,45 @@ func TestAdjustCacheUsageForRelayReductionUsesFallbackCacheField(t *testing.T) {
 		InputTokensDetails: &dto.InputTokenDetails{CachedTokens: 900},
 	}
 
-	require.True(t, AdjustCacheUsageForRelay(nil, cacheReductionRelayInfo(&percentage, types.RelayFormatOpenAI), usage))
-	require.Equal(t, 1090, usage.PromptTokens)
+	require.True(t, AdjustCacheUsageForRelay(nil, cacheReductionRelayInfo(&percentage, types.RelayFormatOpenAIResponses), usage))
+	require.Equal(t, 1000, usage.PromptTokens)
+	require.Zero(t, usage.InputTokens)
 	require.Equal(t, 810, usage.PromptTokensDetails.CachedTokens)
 	require.Equal(t, 810, usage.InputTokensDetails.CachedTokens)
+}
+
+func TestCacheReductionUsesUpstreamUsageSemantic(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		format    types.RelayFormat
+		semantic  string
+		wantInput int
+	}{
+		{"OpenAI usage via Messages", types.RelayFormatClaude, "openai", 1000},
+		{"Claude usage via Chat", types.RelayFormatOpenAI, "anthropic", 1900},
+		{"Legacy Claude usage via Chat", types.RelayFormatOpenAI, "", 1900},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			percentage := 100
+			info := cacheReductionRelayInfo(&percentage, tt.format)
+			usage := &dto.Usage{
+				UsageSemantic:               tt.semantic,
+				PromptTokens:                1000,
+				InputTokens:                 1000,
+				CompletionTokens:            20,
+				TotalTokens:                 1020,
+				PromptTokensDetails:         dto.InputTokenDetails{CachedTokens: 900, CachedCreationTokens: 40},
+				ClaudeCacheCreation5mTokens: 40,
+			}
+			require.True(t, AdjustCacheUsageForRelay(nil, info, usage))
+			require.Equal(t, tt.wantInput, usage.PromptTokens)
+			require.Equal(t, tt.wantInput, usage.InputTokens)
+			require.Equal(t, tt.wantInput+20, usage.TotalTokens)
+			require.Zero(t, usage.PromptTokensDetails.CachedTokens)
+			require.Equal(t, 40, usage.PromptTokensDetails.CachedCreationTokens)
+			require.Equal(t, 40, usage.ClaudeCacheCreation5mTokens)
+		})
+	}
 }
 
 func TestAdjustCacheUsageForRelayZeroReductionIsNoOp(t *testing.T) {
