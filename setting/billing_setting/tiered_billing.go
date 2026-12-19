@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/setting/config"
 )
@@ -15,16 +17,54 @@ const (
 	BillingModeTieredExpr = "tiered_expr"
 )
 
+// The config loader decodes directly into each field. Keep a stable holder
+// even for JSON null, and only publish fully decoded, immutable maps.
+// ConfigToMap copies fields by value, so the atomic itself must not be copied.
+type billingTable struct {
+	current *atomic.Pointer[map[string]string]
+}
+
+func newBillingTable() billingTable {
+	table := billingTable{current: new(atomic.Pointer[map[string]string])}
+	table.current.Store(&map[string]string{})
+	return table
+}
+
+func (t billingTable) snapshot() map[string]string {
+	if t.current == nil {
+		return nil
+	}
+	return *t.current.Load()
+}
+
+func (t billingTable) MarshalJSON() ([]byte, error) {
+	return common.Marshal(t.snapshot())
+}
+
+func (t *billingTable) UnmarshalJSON(data []byte) error {
+	var next map[string]string
+	if err := common.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	// Standalone zero-value settings may be decoded before registration.
+	// The shared tables are initialized before any readers start.
+	if t.current == nil {
+		t.current = new(atomic.Pointer[map[string]string])
+	}
+	t.current.Store(&next)
+	return nil
+}
+
 // BillingSetting is managed by config.GlobalConfig.Register.
 // DB keys: billing_setting.billing_mode, billing_setting.billing_expr
 type BillingSetting struct {
-	BillingMode map[string]string `json:"billing_mode"`
-	BillingExpr map[string]string `json:"billing_expr"`
+	BillingMode billingTable `json:"billing_mode"`
+	BillingExpr billingTable `json:"billing_expr"`
 }
 
 var billingSetting = BillingSetting{
-	BillingMode: make(map[string]string),
-	BillingExpr: make(map[string]string),
+	BillingMode: newBillingTable(),
+	BillingExpr: newBillingTable(),
 }
 
 func init() {
@@ -36,14 +76,14 @@ func init() {
 // ---------------------------------------------------------------------------
 
 func GetBillingMode(model string) string {
-	if mode, ok := billingSetting.BillingMode[model]; ok {
+	if mode, ok := billingSetting.BillingMode.snapshot()[model]; ok {
 		return mode
 	}
 	return BillingModeRatio
 }
 
 func GetBillingExpr(model string) (string, bool) {
-	expr, ok := billingSetting.BillingExpr[model]
+	expr, ok := billingSetting.BillingExpr.snapshot()[model]
 	return expr, ok
 }
 
