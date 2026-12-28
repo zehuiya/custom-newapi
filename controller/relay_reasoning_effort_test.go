@@ -37,7 +37,7 @@ func TestTokenLimitReselectionPreservesOriginalReasoningEffort(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.body))
 			c.Request.Header.Set("Content-Type", "application/json")
 			t.Cleanup(func() { common.CleanupBodyStorage(c) })
-			require.NoError(t, service.CaptureRequestReasoningEffort(c))
+			require.NoError(t, service.CaptureRequestRoutingMetadata(c))
 			common.SetContextKey(c, constant.ContextKeyChannelId, channels[0].Id)
 			// Simulate an adapter or parameter override changing the upstream body.
 			c.Request.Body = io.NopCloser(strings.NewReader(`{"reasoning_effort":"high"}`))

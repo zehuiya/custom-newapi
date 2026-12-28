@@ -1,0 +1,65 @@
+# Build a Linux gateway at outputs/image-routing-e2e/new-api, then run:
+# docker compose -f tests/endpoint_switch_e2e/compose.yml up --abort-on-container-exit --exit-code-from tests
+services:
+  gateway:
+    image: alpine:3.22
+    working_dir: /data
+    command: ["/new-api"]
+    volumes:
+      - ../../outputs/image-routing-e2e/new-api:/new-api:ro
+    ports:
+      - "127.0.0.1::3000"
+    environment:
+      SQL_DSN: postgres://gateway:local@postgres:5432/gateway?sslmode=disable
+      REDIS_CONN_STRING: redis://redis:6379
+      SESSION_SECRET: isolated-endpoint-test-only
+      MEMORY_CACHE_ENABLED: "true"
+      SYNC_FREQUENCY: "1"
+      BATCH_UPDATE_ENABLED: "false"
+      GLOBAL_API_RATE_LIMIT_ENABLE: "false"
+      GLOBAL_WEB_RATE_LIMIT_ENABLE: "false"
+      CRITICAL_RATE_LIMIT_ENABLE: "false"
+      SEARCH_RATE_LIMIT_ENABLE: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/status"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: local
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "gateway"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  tests:
+    image: python:3.12-alpine
+    network_mode: "service:gateway"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    command: ["python", "/tests/run_e2e.py", "--report", "/report/report.json"]
+    volumes:
+      - .:/tests:ro
+      - ../../outputs/image-routing-e2e/report:/report
+networks:
+  default:
+    internal: ${ENDPOINT_TEST_INTERNAL:-true}
+    ipam:
+      config:
+        - subnet: ${ENDPOINT_TEST_SUBNET:-10.247.232.0/28}

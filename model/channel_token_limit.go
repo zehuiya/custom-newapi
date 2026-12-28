@@ -11,6 +11,7 @@ type ChannelSelectionConstraint struct {
 	TokenLimit      *ChannelTokenLimit
 	RequestPath     string
 	ReasoningEffort *dto.RequestReasoningEffort
+	HasImage        bool
 }
 
 func (limit *ChannelTokenLimit) Satisfies(channel *Channel) bool {
@@ -39,9 +40,13 @@ func (constraint *ChannelSelectionConstraint) Satisfies(channel *Channel) bool {
 	if !constraint.TokenLimit.Satisfies(channel) {
 		return false
 	}
-	if dto.IsChannelEndpointPath(constraint.RequestPath) {
+	checkEndpoint := dto.IsChannelEndpointPath(constraint.RequestPath)
+	if checkEndpoint || constraint.HasImage {
 		settings := channel.GetSetting()
-		if !settings.SupportsRequestPath(constraint.RequestPath) || !settings.ReasoningEffortFilter.Matches(constraint.ReasoningEffort) {
+		if constraint.HasImage && !settings.SupportsImageInput() {
+			return false
+		}
+		if checkEndpoint && (!settings.SupportsRequestPath(constraint.RequestPath) || !settings.ReasoningEffortFilter.Matches(constraint.ReasoningEffort)) {
 			return false
 		}
 	}

@@ -19,6 +19,7 @@ type ChannelSettings struct {
 	ResponsesEnabled         *bool                  `json:"responses_enabled,omitempty"`
 	MessagesEnabled          *bool                  `json:"messages_enabled,omitempty"`
 	ChatCompletionsEnabled   *bool                  `json:"chat_completions_enabled,omitempty"`
+	ImageInputEnabled        *bool                  `json:"image_input_enabled,omitempty"`
 	ReasoningEffortFilter    *ReasoningEffortFilter `json:"reasoning_effort_filter,omitempty"`
 }
 
@@ -67,6 +68,10 @@ func (s ChannelSettings) SupportsMessages() bool {
 
 func (s ChannelSettings) SupportsChatCompletions() bool {
 	return s.ChatCompletionsEnabled == nil || *s.ChatCompletionsEnabled
+}
+
+func (s ChannelSettings) SupportsImageInput() bool {
+	return s.ImageInputEnabled == nil || *s.ImageInputEnabled
 }
 
 func IsChannelEndpointPath(path string) bool {

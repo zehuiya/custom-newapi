@@ -37,11 +37,15 @@ func Distribute() func(c *gin.Context) {
 			return
 		}
 		requestPath := c.Request.URL.Path
-		if err := service.CaptureRequestReasoningEffort(c); err != nil {
+		if err := service.CaptureRequestRoutingMetadata(c); err != nil {
 			abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
 		}
-		constraint := &model.ChannelSelectionConstraint{RequestPath: requestPath, ReasoningEffort: service.GetRequestReasoningEffort(c)}
+		constraint := &model.ChannelSelectionConstraint{
+			RequestPath:     requestPath,
+			ReasoningEffort: service.GetRequestReasoningEffort(c),
+			HasImage:        service.RequestHasImage(c),
+		}
 		if ok {
 			id, err := strconv.Atoi(channelId.(string))
 			if err != nil {

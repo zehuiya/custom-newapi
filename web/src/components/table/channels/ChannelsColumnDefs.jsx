@@ -275,20 +275,7 @@ const parseChannelSettings = (record) => {
   }
 };
 
-const isRequestPassThroughEnabled = (record) =>
-  parseChannelSettings(record).pass_through_body_enabled === true;
-
-const isResponsesDisabled = (record) =>
-  parseChannelSettings(record).responses_enabled === false;
-
-const isMessagesDisabled = (record) =>
-  parseChannelSettings(record).messages_enabled === false;
-
-const isChatCompletionsDisabled = (record) =>
-  parseChannelSettings(record).chat_completions_enabled === false;
-
-const getCacheUsageMeta = (record) => {
-  const settings = parseChannelSettings(record);
+const getCacheUsageMeta = (settings) => {
   const noCacheEnabled = settings.no_cache_enabled === true;
   const cacheReductionEnabled = settings.cache_reduction_enabled === true;
   const normalizePercentage = (value, fallback) => {
@@ -386,11 +373,14 @@ export const getChannelsColumns = ({
       title: t('名称'),
       dataIndex: 'name',
       render: (text, record, index) => {
-        const passThroughEnabled = isRequestPassThroughEnabled(record);
-        const responsesDisabled = isResponsesDisabled(record);
-        const messagesDisabled = isMessagesDisabled(record);
-        const chatCompletionsDisabled = isChatCompletionsDisabled(record);
-        const cacheUsageMeta = getCacheUsageMeta(record);
+        const settings = parseChannelSettings(record);
+        const passThroughEnabled = settings.pass_through_body_enabled === true;
+        const responsesDisabled = settings.responses_enabled === false;
+        const messagesDisabled = settings.messages_enabled === false;
+        const chatCompletionsDisabled =
+          settings.chat_completions_enabled === false;
+        const imageInputDisabled = settings.image_input_enabled === false;
+        const cacheUsageMeta = getCacheUsageMeta(settings);
         const upstreamUpdateMeta = getUpstreamUpdateMeta(record);
         const pendingAddCount = upstreamUpdateMeta.pendingAddModels.length;
         const pendingRemoveCount =
@@ -439,6 +429,7 @@ export const getChannelsColumns = ({
           !responsesDisabled &&
           !messagesDisabled &&
           !chatCompletionsDisabled &&
+          !imageInputDisabled &&
           !showUpstreamUpdateTag &&
           !cacheUsageMeta.cacheEnabled &&
           !cacheUsageMeta.noCacheEnabled &&
@@ -537,6 +528,11 @@ export const getChannelsColumns = ({
                   {t('不支持 Chat Completions')}
                 </Tag>
               </Tooltip>
+            )}
+            {imageInputDisabled && (
+              <Tag color='red' type='light' size='small' shape='circle'>
+                {t('不支持图片输入')}
+              </Tag>
             )}
             {passThroughEnabled && (
               <Tooltip

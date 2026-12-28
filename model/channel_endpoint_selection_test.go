@@ -27,7 +27,7 @@ func TestEndpointSelectionFiltersCacheAndDatabaseCandidates(t *testing.T) {
 	DB = db
 	commonGroupCol = "`group`"
 
-	disabled := `{"responses_enabled":false,"messages_enabled":false,"chat_completions_enabled":false}`
+	disabled := `{"responses_enabled":false,"messages_enabled":false,"chat_completions_enabled":false,"image_input_enabled":false}`
 	channels := []Channel{
 		{Id: 1, Key: "test-key", Group: "default", Models: "endpoint-model,single-model", Status: common.ChannelStatusEnabled, Priority: int64Ptr(100), Weight: uintPtr(1000), Setting: &disabled},
 		{Id: 2, Key: "test-key", Group: "default", Models: "endpoint-model", Status: common.ChannelStatusEnabled, Priority: int64Ptr(50), Weight: uintPtr(1), MaxOutputTokens: intPtr(100)},
@@ -68,8 +68,22 @@ func TestEndpointSelectionFiltersCacheAndDatabaseCandidates(t *testing.T) {
 			require.NotNil(t, channel)
 			require.Equal(t, 1, channel.Id, "unrelated endpoints keep their highest priority channel")
 
+			gemini := &ChannelSelectionConstraint{RequestPath: "/v1beta/models/endpoint-model:generateContent"}
+			channel, err = GetRandomSatisfiedChannelWithSelectionConstraint("default", "endpoint-model", 0, gemini)
+			require.NoError(t, err)
+			require.NotNil(t, channel)
+			require.Equal(t, 1, channel.Id, "text still uses the highest priority channel")
+			gemini.HasImage = true
+			channel, err = GetRandomSatisfiedChannelWithSelectionConstraint("default", "endpoint-model", 0, gemini)
+			require.NoError(t, err)
+			require.NotNil(t, channel)
+			require.Equal(t, 2, channel.Id, "image input skips the incompatible priority")
+
 			require.NoError(t, db.Model(&Channel{}).Where("id = ?", 2).Update("setting", disabled).Error)
 			InitChannelCache()
+			channel, err = GetRandomSatisfiedChannelWithSelectionConstraint("default", "endpoint-model", 0, gemini)
+			require.NoError(t, err)
+			require.Nil(t, channel, "no eligible image channel")
 			for _, path := range []string{"/v1/responses", "/v1/messages", "/v1/chat/completions", "/pg/chat/completions"} {
 				channel, err := GetRandomSatisfiedChannelWithSelectionConstraint("default", "endpoint-model", 0, &ChannelSelectionConstraint{RequestPath: path})
 				require.NoError(t, err, path)

@@ -417,6 +417,7 @@ func ensureSelectedChannelSatisfiesTokenLimit(c *gin.Context, info *relaycommon.
 		TokenLimit:      tokenLimit,
 		RequestPath:     c.Request.URL.Path,
 		ReasoningEffort: service.GetRequestReasoningEffort(c),
+		HasImage:        service.RequestHasImage(c),
 	}
 	if constraint.Satisfies(channel) {
 		return nil

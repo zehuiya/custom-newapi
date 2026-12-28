@@ -9,23 +9,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// CaptureRequestReasoningEffort freezes routing metadata before channel-specific
-// conversions. The reusable body remains intact for the relay and retries.
-func CaptureRequestReasoningEffort(c *gin.Context) error {
-	if !dto.IsChannelEndpointPath(c.Request.URL.Path) {
-		return nil
-	}
-	if _, exists := common.GetContextKey(c, constant.ContextKeyRequestReasoningEffort); exists {
-		return nil
-	}
-	var fields map[string]json.RawMessage
-	if err := common.UnmarshalBodyReusable(c, &fields); err != nil {
-		return err
-	}
+func requestReasoningEffort(path string, fields map[string]json.RawMessage) *dto.RequestReasoningEffort {
 	effort := &dto.RequestReasoningEffort{}
 	field := "reasoning_effort"
 	parent := ""
-	switch c.Request.URL.Path {
+	switch path {
 	case "/v1/responses":
 		parent, field = "reasoning", "effort"
 	case "/v1/messages":
@@ -36,8 +24,7 @@ func CaptureRequestReasoningEffort(c *gin.Context) error {
 			var nested map[string]json.RawMessage
 			if err := common.Unmarshal(raw, &nested); err != nil || nested == nil {
 				effort.Present = true
-				common.SetContextKey(c, constant.ContextKeyRequestReasoningEffort, effort)
-				return nil
+				return effort
 			}
 			fields = nested
 		} else {
@@ -54,8 +41,7 @@ func CaptureRequestReasoningEffort(c *gin.Context) error {
 			effort.Value = *value
 		}
 	}
-	common.SetContextKey(c, constant.ContextKeyRequestReasoningEffort, effort)
-	return nil
+	return effort
 }
 
 func GetRequestReasoningEffort(c *gin.Context) *dto.RequestReasoningEffort {

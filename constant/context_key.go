@@ -9,6 +9,7 @@ const (
 
 	ContextKeyOriginalModel          ContextKey = "original_model"
 	ContextKeyRequestReasoningEffort ContextKey = "request_reasoning_effort"
+	ContextKeyRequestHasImage        ContextKey = "request_has_image"
 	ContextKeyRequestStartTime       ContextKey = "request_start_time"
 
 	/* token related keys */

@@ -27,7 +27,7 @@ func TestCaptureRequestReasoningEffortAcrossProtocols(t *testing.T) {
 				c.Request = httptest.NewRequest(http.MethodPost, endpoint.path+"?beta=true", strings.NewReader(body))
 				c.Request.Header.Set("Content-Type", "application/json")
 				t.Cleanup(func() { common.CleanupBodyStorage(c) })
-				require.NoError(t, CaptureRequestReasoningEffort(c))
+				require.NoError(t, CaptureRequestRoutingMetadata(c))
 				effort := GetRequestReasoningEffort(c)
 				require.NotNil(t, effort)
 				require.True(t, effort.Present)
@@ -41,7 +41,7 @@ func TestCaptureRequestReasoningEffortAcrossProtocols(t *testing.T) {
 				require.Equal(t, body, string(preserved))
 				// A changed retry body cannot change the original routing state.
 				c.Request.Body = io.NopCloser(strings.NewReader(`{}`))
-				require.NoError(t, CaptureRequestReasoningEffort(c))
+				require.NoError(t, CaptureRequestRoutingMetadata(c))
 				require.Same(t, effort, GetRequestReasoningEffort(c))
 			})
 		}
@@ -60,7 +60,7 @@ func TestCaptureRequestReasoningEffortAcrossProtocols(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.body))
 		c.Request.Header.Set("Content-Type", "application/json")
-		require.NoError(t, CaptureRequestReasoningEffort(c))
+		require.NoError(t, CaptureRequestRoutingMetadata(c))
 		require.Equal(t, &dto.RequestReasoningEffort{Present: test.present}, GetRequestReasoningEffort(c), "%s %s", test.path, test.body)
 		common.CleanupBodyStorage(c)
 	}

@@ -6,6 +6,7 @@ No upstream request leaves the local machine and no API keys are printed.
 """
 
 import argparse
+import base64
 import http.cookiejar
 import json
 import threading
@@ -20,6 +21,14 @@ from pathlib import Path
 
 MODEL = "gpt-4o-mini"
 CLAUDE_MODEL = "claude-3-5-sonnet-20240620"
+GEMINI_MODEL = "gemini-2.0-flash"
+GEMINI_PATH = f"/v1beta/models/{GEMINI_MODEL}:generateContent"
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+CHANNELS = [
+    ("high", 300, 1, MODEL), ("middle", 200, 1, MODEL), ("low", 100, 1, MODEL),
+    ("claude", 300, 14, CLAUDE_MODEL),
+    ("gemini", 300, 24, GEMINI_MODEL), ("gemini-low", 100, 24, GEMINI_MODEL),
+]
 ENDPOINTS = {
     "/v1/messages": "messages_enabled",
     "/v1/chat/completions": "chat_completions_enabled",
@@ -114,18 +123,31 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        payload = json.loads(raw or b"{}")
+        multipart = self.headers.get_content_type() == "multipart/form-data"
+        payload = {} if multipart else json.loads(raw or b"{}")
         parts = self.path.strip("/").split("/")
         label = parts[0]
         model = payload.get("model", MODEL)
         stream = payload.get("stream") is True
         with MOCK.lock:
             fail = label in MOCK.fail_labels
-            MOCK.records.append({"label": label, "path": "/" + "/".join(parts[1:]), "model": model, "stream": stream, "status": 500 if fail else 200})
+            marker = base64.b64decode(PNG) if multipart else PNG.encode()
+            MOCK.records.append({"label": label, "path": "/" + "/".join(parts[1:]), "model": model, "stream": stream, "status": 500 if fail else 200, "has_image": marker in raw})
         if fail:
             self.send_json(500, {"error": {"message": "Intentional local mock failure", "type": "server_error", "code": "mock_retry"}})
             return
-        if self.path.endswith("/chat/completions"):
+        if self.path.endswith(("/images/edits", "/images/generations")):
+            self.send_json(200, {"created": int(time.time()), "data": [{"b64_json": PNG}]})
+        elif ":generateContent" in self.path or ":streamGenerateContent" in self.path:
+            result = {
+                "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": f"mock answer {label}"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 4, "totalTokenCount": 9},
+            }
+            if ":streamGenerateContent" in self.path:
+                self.send_sse([result])
+            else:
+                self.send_json(200, result)
+        elif self.path.endswith("/chat/completions"):
             if stream:
                 base = {"id": "chatcmpl-endpoint-e2e", "object": "chat.completion.chunk", "created": int(time.time()), "model": model}
                 self.send_sse([
@@ -173,9 +195,10 @@ class E2E:
         self.results = []
 
     def request(self, method, path, payload=None, headers=None):
-        raw = None if payload is None else json.dumps(payload, separators=(",", ":")).encode()
+        raw = payload
         request_headers = dict(headers or {})
-        if raw is not None:
+        if payload is not None and not isinstance(payload, bytes):
+            raw = json.dumps(payload, separators=(",", ":")).encode()
             request_headers["Content-Type"] = "application/json"
         req = urllib.request.Request(self.base_url + path, raw, request_headers, method=method)
         try:
@@ -208,7 +231,7 @@ class E2E:
         assert all(item["name"].startswith("endpoint-e2e-") or item["name"] == "endpoint-ui-test" for item in existing), "Refusing to run with unrelated channels present; use a fresh test database"
         for option, value in [("RetryTimes", "2")]:
             self.api("PUT", "/api/option/", {"key": option, "value": value})
-        for label, priority, channel_type, model in [("high", 300, 1, MODEL), ("middle", 200, 1, MODEL), ("low", 100, 1, MODEL), ("claude", 300, 14, CLAUDE_MODEL)]:
+        for label, priority, channel_type, model in CHANNELS:
             name = "endpoint-e2e-" + label
             channel = {
                 "type": channel_type, "key": "local-mock-only", "status": 1, "name": name,
@@ -233,7 +256,7 @@ class E2E:
         # Channel creation is picked up by the normal background cache sync.
         # The isolated test instance uses SYNC_FREQUENCY=2.
         time.sleep(2.5)
-        print("Initialized isolated endpoint test administrator, token, and 4 loopback-only channels.", flush=True)
+        print("Initialized isolated endpoint test administrator, token, and loopback-only channels.", flush=True)
         print("Channel IDs: " + json.dumps({label: channel["id"] for label, channel in self.channels.items()}), flush=True)
 
     def configure(self, label, settings, priority=None):
@@ -248,8 +271,8 @@ class E2E:
         self.channels[label] = saved
 
     def reset(self):
-        for label in self.channels:
-            self.configure(label, {}, {"high": 300, "middle": 200, "low": 100, "claude": 300}[label])
+        for label, priority, _, _ in CHANNELS:
+            self.configure(label, {}, priority)
         MOCK.reset()
 
     def check_affinity(self):
@@ -267,13 +290,22 @@ class E2E:
             self.api("PUT", "/api/option/", {"key": keys[0], "value": json.dumps(rules)})
             self.api("PUT", "/api/option/", {"key": keys[1], "value": "true"})
             for path, setting in ENDPOINTS.items():
-                self.api("DELETE", "/api/option/channel_affinity_cache?all=true")
-                self.check("affinity cache warmed on high channel: " + path, lambda path=path: self.invoke(path, ["high"]))
-                self.configure("middle", {}, 400)
-                self.check("affinity stays on high despite higher priority alternative: " + path, lambda path=path: self.invoke(path, ["high"]))
-                self.configure("high", {setting: False})
-                self.check("disabled endpoint overrides cached affinity: " + path, lambda path=path: self.invoke(path, ["middle"]))
-                self.reset()
+                for switch in [setting, "image_input_enabled"]:
+                    image = switch == "image_input_enabled"
+                    self.api("DELETE", "/api/option/channel_affinity_cache?all=true")
+                    self.check(f"warm affinity before disabling {switch}: {path}", lambda: self.invoke(path, ["high"]))
+                    # The gateway records affinity after returning the HTTP body.
+                    deadline = time.monotonic() + 5
+                    while not self.api("GET", "/api/option/channel_affinity_cache")["total"]:
+                        assert time.monotonic() < deadline, "Affinity cache did not warm"
+                        time.sleep(0.05)
+                    self.configure("middle", {}, 400)
+                    self.check(f"affinity wins over priority before disabling {switch}: {path}", lambda: self.invoke(path, ["high"]))
+                    self.configure("high", {switch: False})
+                    if image:
+                        self.check("text keeps affinity after disabling images: " + path, lambda: self.invoke(path, ["high"]))
+                    self.check(f"disabled {switch} overrides cached affinity: {path}", lambda: self.invoke(path, ["middle"], image=image))
+                    self.reset()
         finally:
             for key in keys:
                 self.api("PUT", "/api/option/", {"key": key, "value": original[key]})
@@ -293,20 +325,38 @@ class E2E:
         saved = self.api("GET", f"/api/channel/{channel['id']}")
         assert saved["setting"] == channel["setting"], "UI channel settings changed unexpectedly"
 
-    def invoke(self, path, expected_labels, expected_status=200, stream=False, specific=None, model=MODEL, fail_labels=()):
+    def invoke(self, path, expected_labels, expected_status=200, stream=False, specific=None, model=MODEL, fail_labels=(), image=False):
         MOCK.reset(fail_labels)
         payload = {"model": model, "stream": stream, "max_tokens": 32}
-        if path == "/v1/responses":
+        if path == GEMINI_PATH:
+            if stream:
+                path = path.replace(":generateContent", ":streamGenerateContent?alt=sse")
+            parts = [{"text": "local endpoint switch test"}]
+            if image:
+                parts.append({"inlineData": {"mimeType": "image/png", "data": PNG}})
+            payload = {"contents": [{"role": "user", "parts": parts}]}
+        elif path == "/v1/responses":
             payload.pop("max_tokens")
             payload.update({"input": "local endpoint switch test", "max_output_tokens": 32})
+            if image:
+                payload["input"] = [{"role": "user", "content": [
+                    {"type": "input_text", "text": "describe"},
+                    {"type": "input_image", "image_url": "data:image/png;base64," + PNG},
+                ]}]
         else:
             payload["messages"] = [{"role": "user", "content": "local endpoint switch test"}]
+            if image:
+                part = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + PNG}}
+                if path == "/v1/messages":
+                    part = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}}
+                payload["messages"][0]["content"] = [{"type": "text", "text": "describe"}, part]
         auth = self.token if specific is None else self.token + "-" + str(self.channels[specific]["id"])
         status, headers, raw = self.request("POST", path, payload, {"Authorization": "Bearer " + auth, "anthropic-version": "2023-06-01", "Accept": "text/event-stream" if stream else "application/json"})
         records = MOCK.snapshot()
         labels = [record["label"] for record in records]
         assert status == expected_status, f"{path}: expected HTTP {expected_status}, got {status}: {raw[:700].decode(errors='replace')}"
         assert labels == expected_labels, f"{path}: expected upstream sequence {expected_labels}, got {labels}"
+        assert all(record["has_image"] == image for record in records), f"{path}: image input changed: {records}"
         if status == 200:
             assert b"mock answer" in raw, f"{path}: missing completion text: {raw[:500]!r}"
             if stream:
@@ -332,6 +382,71 @@ class E2E:
     def write_report(self):
         self.report.parent.mkdir(parents=True, exist_ok=True)
         self.report.write_text(json.dumps({"run_at_utc": datetime.now(timezone.utc).isoformat(), "base_url": self.base_url, "mock_url": self.mock_url, "model": MODEL, "channels": {label: channel["id"] for label, channel in self.channels.items()}, "results": self.results}, indent=2, ensure_ascii=False) + "\n")
+
+    def invoke_image_api(self, edit, labels):
+        MOCK.reset()
+        headers = {"Authorization": "Bearer " + self.token}
+        if edit:
+            path = "/v1/images/edits"
+            headers["Content-Type"] = "multipart/form-data; boundary=local-image"
+            payload = (
+                b'--local-image\r\nContent-Disposition: form-data; name="model"\r\n\r\n' + MODEL.encode() +
+                b'\r\n--local-image\r\nContent-Disposition: form-data; name="prompt"\r\n\r\nedit\r\n'
+                b'--local-image\r\nContent-Disposition: form-data; name="image"; filename="a.png"\r\n'
+                b'Content-Type: image/png\r\n\r\n' + base64.b64decode(PNG) + b'\r\n--local-image--\r\n'
+            )
+        else:
+            path = "/v1/images/generations"
+            payload = {"model": MODEL, "prompt": "draw an image"}
+        status, _, raw = self.request("POST", path, payload, headers)
+        records = MOCK.snapshot()
+        assert status == (200 if labels else 503), (status, raw[:350])
+        assert [record["label"] for record in records] == labels, records
+        assert all(record["has_image"] == edit for record in records), records
+        if labels:
+            assert json.loads(raw)["data"][0]["b64_json"] == PNG
+        return {"http_status": status, "upstream_requests": records}
+
+    def check_image_input(self):
+        disabled = {"image_input_enabled": False}
+        enabled = {"image_input_enabled": True}
+        for path in ENDPOINTS:
+            self.check("legacy channel accepts images: " + path, lambda: self.invoke(path, ["high"], image=True))
+            self.configure("high", disabled)
+            self.check("text still uses high: " + path, lambda: self.invoke(path, ["high"]))
+            self.check("image skips high: " + path, lambda: self.invoke(path, ["middle"], image=True))
+            self.check("streamed image skips high: " + path, lambda: self.invoke(path, ["middle"], stream=True, image=True))
+            self.check("pin cannot bypass image switch: " + path, lambda: self.invoke(path, [], 503, specific="high", image=True))
+            self.configure("middle", disabled)
+            self.configure("low", disabled)
+            self.check("no image channel: " + path, lambda: self.invoke(path, [], 503, image=True))
+            self.check("all image switches off still allow text: " + path, lambda: self.invoke(path, ["high"]))
+            self.configure("high", enabled)
+            self.check("explicitly enabled image channel: " + path, lambda: self.invoke(path, ["high"], image=True))
+            self.configure("low", {})
+            self.check("image retry skips middle: " + path, lambda: self.invoke(path, ["high", "low"], fail_labels=["high"], image=True))
+            self.configure("high", {"fallback_channel_ids": [self.channels["middle"]["id"], self.channels["low"]["id"]]})
+            self.check("image fallback skips middle: " + path, lambda: self.invoke(path, ["high", "low"], fail_labels=["high"], image=True))
+            self.reset()
+
+        self.configure("claude", disabled)
+        self.check("native Claude rejects image", lambda: self.invoke("/v1/messages", [], 503, model=CLAUDE_MODEL, image=True))
+        self.check("native Claude accepts text", lambda: self.invoke("/v1/messages", ["claude"], model=CLAUDE_MODEL))
+        self.configure("claude", enabled)
+        self.check("native Claude streams image", lambda: self.invoke("/v1/messages", ["claude"], stream=True, model=CLAUDE_MODEL, image=True))
+        self.configure("gemini", disabled)
+        self.check("Gemini accepts text", lambda: self.invoke(GEMINI_PATH, ["gemini"]))
+        self.check("Gemini image skips high", lambda: self.invoke(GEMINI_PATH, ["gemini-low"], image=True))
+        self.check("Gemini streaming image skips high", lambda: self.invoke(GEMINI_PATH, ["gemini-low"], stream=True, image=True))
+        self.configure("gemini-low", disabled)
+        self.check("Gemini no available image channel", lambda: self.invoke(GEMINI_PATH, [], 503, image=True))
+        self.configure("high", disabled)
+        self.check("multipart image edit skips high", lambda: self.invoke_image_api(True, ["middle"]))
+        self.configure("middle", disabled)
+        self.configure("low", disabled)
+        self.check("multipart image edit blocked on all channels", lambda: self.invoke_image_api(True, []))
+        self.check("text-to-image generation still uses high", lambda: self.invoke_image_api(False, ["high"]))
+        self.reset()
 
     def run(self, verify_ui=False):
         self.prepare()
@@ -368,6 +483,7 @@ class E2E:
         self.configure("claude", {"messages_enabled": True})
         self.check("native Claude messages re-enabled streaming", lambda: self.invoke("/v1/messages", ["claude"], stream=True, model=CLAUDE_MODEL))
         self.reset()
+        self.check_image_input()
         self.check_affinity()
         if verify_ui:
             self.check_ui_saved_channel()

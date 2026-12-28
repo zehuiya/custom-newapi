@@ -47,7 +47,11 @@ func (p *RetryParam) GetRetry() int {
 }
 
 func (p *RetryParam) GetSelectionConstraint() *model.ChannelSelectionConstraint {
-	if p == nil || p.TokenLimit == nil && !dto.IsChannelEndpointPath(p.RequestPath) {
+	if p == nil {
+		return nil
+	}
+	p.selectionConstraint.HasImage = RequestHasImage(p.Ctx)
+	if p.TokenLimit == nil && !p.selectionConstraint.HasImage && !dto.IsChannelEndpointPath(p.RequestPath) {
 		return nil
 	}
 	p.selectionConstraint.TokenLimit = p.TokenLimit

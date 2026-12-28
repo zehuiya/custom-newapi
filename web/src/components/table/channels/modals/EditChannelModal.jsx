@@ -229,6 +229,7 @@ const CHANNEL_CHANGE_FIELDS = [
     label: '支持 /v1/chat/completions',
     valueType: 'boolean',
   },
+  { key: 'image_input_enabled', label: '支持图片输入', valueType: 'boolean' },
   { key: 'proxy', label: '代理地址', sensitive: true },
   { key: 'system_prompt', label: '系统提示词' },
   {
@@ -569,6 +570,7 @@ const EditChannelModal = (props) => {
     responses_enabled: true,
     messages_enabled: true,
     chat_completions_enabled: true,
+    image_input_enabled: true,
     reasoning_effort_filter_enabled: false,
     reasoning_effort_allowed_values: [],
     reasoning_effort_allow_missing: false,
@@ -1269,6 +1271,7 @@ const EditChannelModal = (props) => {
           data.messages_enabled = parsedSettings.messages_enabled !== false;
           data.chat_completions_enabled =
             parsedSettings.chat_completions_enabled !== false;
+          data.image_input_enabled = parsedSettings.image_input_enabled !== false;
           Object.assign(
             data,
             readReasoningEffortFilter(parsedSettings.reasoning_effort_filter),
@@ -1316,6 +1319,7 @@ const EditChannelModal = (props) => {
           data.responses_enabled = true;
           data.messages_enabled = true;
           data.chat_completions_enabled = true;
+          data.image_input_enabled = true;
           data.system_prompt = '';
           data.system_prompt_override = false;
           data.cache_enabled = false;
@@ -1336,6 +1340,7 @@ const EditChannelModal = (props) => {
         data.responses_enabled = true;
         data.messages_enabled = true;
         data.chat_completions_enabled = true;
+        data.image_input_enabled = true;
         data.system_prompt = '';
         data.system_prompt_override = false;
         data.cache_enabled = false;
@@ -1498,6 +1503,7 @@ const EditChannelModal = (props) => {
         data.responses_enabled === false ||
         data.messages_enabled === false ||
         data.chat_completions_enabled === false ||
+        data.image_input_enabled === false ||
         data.reasoning_effort_filter_enabled ||
         data.force_format ||
         data.force_stream ||
@@ -2375,6 +2381,7 @@ const EditChannelModal = (props) => {
       responses_enabled: localInputs.responses_enabled !== false,
       messages_enabled: localInputs.messages_enabled !== false,
       chat_completions_enabled: localInputs.chat_completions_enabled !== false,
+      image_input_enabled: localInputs.image_input_enabled !== false,
       reasoning_effort_filter: buildReasoningEffortFilter(localInputs),
       system_prompt: localInputs.system_prompt || '',
       system_prompt_override: localInputs.system_prompt_override || false,
@@ -2483,6 +2490,7 @@ const EditChannelModal = (props) => {
     delete localInputs.responses_enabled;
     delete localInputs.messages_enabled;
     delete localInputs.chat_completions_enabled;
+    delete localInputs.image_input_enabled;
     delete localInputs.reasoning_effort_filter_enabled;
     delete localInputs.reasoning_effort_allowed_values;
     delete localInputs.reasoning_effort_allow_missing;
@@ -3660,6 +3668,19 @@ const EditChannelModal = (props) => {
                     }
                     extraText={t(
                       '关闭后，/v1/chat/completions 请求不会调度到此渠道；未配置时默认支持',
+                    )}
+                  />
+
+                  <Form.Switch
+                    field='image_input_enabled'
+                    label={t('支持图片输入')}
+                    checkedText={t('是')}
+                    uncheckedText={t('否')}
+                    onChange={(value) =>
+                      handleChannelSettingsChange('image_input_enabled', value)
+                    }
+                    extraText={t(
+                      '关闭后，含图片的请求不会调度到此渠道，纯文本请求不受影响。',
                     )}
                   />
 
