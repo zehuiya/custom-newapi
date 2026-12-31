@@ -3,6 +3,7 @@ package dto
 type ChannelSettings struct {
 	ForceFormat              bool                   `json:"force_format,omitempty"`
 	ForceStream              bool                   `json:"force_stream,omitempty"`
+	HTTP1ImageMinBytes       int64                  `json:"http1_image_min_bytes,omitempty"`
 	RestoreResponseModel     bool                   `json:"restore_response_model,omitempty"`
 	Proxy                    string                 `json:"proxy"`
 	PassThroughBodyEnabled   bool                   `json:"pass_through_body_enabled,omitempty"`

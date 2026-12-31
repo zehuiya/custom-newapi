@@ -15,10 +15,16 @@ import (
 	"golang.org/x/net/proxy"
 )
 
+type relayClientKey struct {
+	proxyURL   string
+	forceHTTP1 bool
+}
+
 var (
 	httpClient      *http.Client
+	http1Client     *http.Client
 	proxyClientLock sync.Mutex
-	proxyClients    = make(map[string]*http.Client)
+	proxyClients    = make(map[relayClientKey]*http.Client)
 )
 
 func checkRedirect(req *http.Request, via []*http.Request) error {
@@ -34,27 +40,26 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 }
 
 func InitHttpClient() {
-	transport := &http.Transport{
-		MaxIdleConns:        common.RelayMaxIdleConns,
-		MaxIdleConnsPerHost: common.RelayMaxIdleConnsPerHost,
-		ForceAttemptHTTP2:   true,
-		Proxy:               http.ProxyFromEnvironment, // Support HTTP_PROXY, HTTPS_PROXY, NO_PROXY env vars
-	}
-	if common.TLSInsecureSkipVerify {
-		transport.TLSClientConfig = common.InsecureTLSConfig
-	}
+	http1Client = newRelayClient(&http.Transport{Proxy: http.ProxyFromEnvironment}, true)
+	httpClient = newRelayClient(&http.Transport{Proxy: http.ProxyFromEnvironment}, false)
+}
 
-	if common.RelayTimeout == 0 {
-		httpClient = &http.Client{
-			Transport:     transport,
-			CheckRedirect: checkRedirect,
-		}
-	} else {
-		httpClient = &http.Client{
-			Transport:     transport,
-			Timeout:       time.Duration(common.RelayTimeout) * time.Second,
-			CheckRedirect: checkRedirect,
-		}
+func newRelayClient(transport *http.Transport, forceHTTP1 bool) *http.Client {
+	// Configure before first use: never mutate a live transport or share its idle pool.
+	transport.MaxIdleConns = common.RelayMaxIdleConns
+	transport.MaxIdleConnsPerHost = common.RelayMaxIdleConnsPerHost
+	transport.ForceAttemptHTTP2 = !forceHTTP1
+	if common.TLSInsecureSkipVerify {
+		transport.TLSClientConfig = common.InsecureTLSConfig.Clone()
+	}
+	if forceHTTP1 {
+		transport.Protocols = new(http.Protocols)
+		transport.Protocols.SetHTTP1(true)
+	}
+	return &http.Client{
+		Transport:     transport,
+		Timeout:       time.Duration(common.RelayTimeout) * time.Second,
+		CheckRedirect: checkRedirect,
 	}
 }
 
@@ -79,50 +84,44 @@ func ResetProxyClientCache() {
 			transport.CloseIdleConnections()
 		}
 	}
-	proxyClients = make(map[string]*http.Client)
+	proxyClients = make(map[relayClientKey]*http.Client)
 }
 
 // NewProxyHttpClient 创建支持代理的 HTTP 客户端
 func NewProxyHttpClient(proxyURL string) (*http.Client, error) {
+	return GetRelayHttpClient(proxyURL, false)
+}
+
+func GetRelayHttpClient(proxyURL string, forceHTTP1 bool) (*http.Client, error) {
 	if proxyURL == "" {
+		if forceHTTP1 {
+			if http1Client == nil {
+				return nil, fmt.Errorf("HTTP/1.1 relay client not initialized")
+			}
+			return http1Client, nil
+		}
 		if client := GetHttpClient(); client != nil {
 			return client, nil
 		}
 		return http.DefaultClient, nil
 	}
 
+	key := relayClientKey{proxyURL: proxyURL, forceHTTP1: forceHTTP1}
 	proxyClientLock.Lock()
-	if client, ok := proxyClients[proxyURL]; ok {
-		proxyClientLock.Unlock()
+	defer proxyClientLock.Unlock()
+	if client, ok := proxyClients[key]; ok {
 		return client, nil
 	}
-	proxyClientLock.Unlock()
 
 	parsedURL, err := url.Parse(proxyURL)
 	if err != nil {
 		return nil, err
 	}
 
+	transport := &http.Transport{}
 	switch parsedURL.Scheme {
 	case "http", "https":
-		transport := &http.Transport{
-			MaxIdleConns:        common.RelayMaxIdleConns,
-			MaxIdleConnsPerHost: common.RelayMaxIdleConnsPerHost,
-			ForceAttemptHTTP2:   true,
-			Proxy:               http.ProxyURL(parsedURL),
-		}
-		if common.TLSInsecureSkipVerify {
-			transport.TLSClientConfig = common.InsecureTLSConfig
-		}
-		client := &http.Client{
-			Transport:     transport,
-			CheckRedirect: checkRedirect,
-		}
-		client.Timeout = time.Duration(common.RelayTimeout) * time.Second
-		proxyClientLock.Lock()
-		proxyClients[proxyURL] = client
-		proxyClientLock.Unlock()
-		return client, nil
+		transport.Proxy = http.ProxyURL(parsedURL)
 
 	case "socks5", "socks5h":
 		// 获取认证信息
@@ -144,26 +143,14 @@ func NewProxyHttpClient(proxyURL string) (*http.Client, error) {
 			return nil, err
 		}
 
-		transport := &http.Transport{
-			MaxIdleConns:        common.RelayMaxIdleConns,
-			MaxIdleConnsPerHost: common.RelayMaxIdleConnsPerHost,
-			ForceAttemptHTTP2:   true,
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return dialer.Dial(network, addr)
-			},
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialer.Dial(network, addr)
 		}
-		if common.TLSInsecureSkipVerify {
-			transport.TLSClientConfig = common.InsecureTLSConfig
-		}
-
-		client := &http.Client{Transport: transport, CheckRedirect: checkRedirect}
-		client.Timeout = time.Duration(common.RelayTimeout) * time.Second
-		proxyClientLock.Lock()
-		proxyClients[proxyURL] = client
-		proxyClientLock.Unlock()
-		return client, nil
 
 	default:
 		return nil, fmt.Errorf("unsupported proxy scheme: %s, must be http, https, socks5 or socks5h", parsedURL.Scheme)
 	}
+	client := newRelayClient(transport, forceHTTP1)
+	proxyClients[key] = client
+	return client, nil
 }

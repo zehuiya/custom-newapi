@@ -527,16 +527,26 @@ func sendPingData(c *gin.Context, mutex *sync.Mutex) error {
 func DoRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
 	return doRequest(c, req, info)
 }
+
+// Prefer the outgoing length. Pass-through and chunked requests can instead
+// use the cached body size without reading or moving the upload cursor.
+func useHTTP1ForImage(c *gin.Context, req *http.Request, minBytes int64) bool {
+	if minBytes <= 0 || !service.RequestHasImage(c) {
+		return false
+	}
+	if req.ContentLength > 0 {
+		return req.ContentLength >= minBytes
+	}
+	cached, _ := c.Get(common2.KeyBodyStorage)
+	body, ok := cached.(common2.BodyStorage)
+	return ok && body.Size() >= minBytes
+}
+
 func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
-	var client *http.Client
-	var err error
-	if info.ChannelSetting.Proxy != "" {
-		client, err = service.NewProxyHttpClient(info.ChannelSetting.Proxy)
-		if err != nil {
-			return nil, fmt.Errorf("new proxy http client failed: %w", err)
-		}
-	} else {
-		client = service.GetHttpClient()
+	forceHTTP1 := useHTTP1ForImage(c, req, info.ChannelSetting.HTTP1ImageMinBytes)
+	client, err := service.GetRelayHttpClient(info.ChannelSetting.Proxy, forceHTTP1)
+	if err != nil {
+		return nil, fmt.Errorf("new relay http client failed: %w", err)
 	}
 
 	var stopPinger context.CancelFunc
