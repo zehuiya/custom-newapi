@@ -120,6 +120,7 @@ const ADVANCED_SETTINGS_EXPANDED_KEY = 'channel-advanced-settings-expanded';
 const DEFAULT_CACHE_PERCENTAGE_MIN = 50;
 const DEFAULT_CACHE_PERCENTAGE_MAX = 90;
 const DEFAULT_CACHE_REDUCTION_PERCENTAGE = 10;
+const MIB = 1024 * 1024;
 
 const PARAM_OVERRIDE_LEGACY_TEMPLATE = {
   temperature: 0,
@@ -204,6 +205,16 @@ const CHANNEL_CHANGE_FIELDS = [
   },
   { key: 'force_format', label: '强制格式化', valueType: 'boolean' },
   { key: 'force_stream', label: '强制流式传输', valueType: 'boolean' },
+  {
+    key: 'http1_image_enabled',
+    label: '大图请求使用 HTTP/1.1',
+    valueType: 'boolean',
+  },
+  {
+    key: 'http1_image_min_mib',
+    label: '含图请求体大小阈值（MiB）',
+    valueType: 'number',
+  },
   {
     key: 'restore_response_model',
     label: '返回请求模型名',
@@ -564,6 +575,8 @@ const EditChannelModal = (props) => {
     // 渠道额外设置的默认值
     force_format: false,
     force_stream: false,
+    http1_image_enabled: false,
+    http1_image_min_mib: 1,
     restore_response_model: false,
     proxy: '',
     pass_through_body_enabled: false,
@@ -1257,11 +1270,17 @@ const EditChannelModal = (props) => {
       }
       // 解析渠道额外设置并合并到data中
       Object.assign(data, readReasoningEffortFilter(null));
+      data.http1_image_enabled = false;
+      data.http1_image_min_mib = 1;
       if (data.setting) {
         try {
           const parsedSettings = JSON.parse(data.setting);
           data.force_format = parsedSettings.force_format || false;
           data.force_stream = parsedSettings.force_stream === true;
+          if (parsedSettings.http1_image_min_bytes > 0) {
+            data.http1_image_enabled = true;
+            data.http1_image_min_mib = parsedSettings.http1_image_min_bytes / MIB;
+          }
           data.restore_response_model =
             parsedSettings.restore_response_model === true;
           data.proxy = parsedSettings.proxy || '';
@@ -1442,6 +1461,9 @@ const EditChannelModal = (props) => {
       initialBaseUrlRef.current = data.base_url || '';
       initialChannelValuesRef.current = {
         ...data,
+        http1_image_min_mib: data.http1_image_enabled
+          ? data.http1_image_min_mib
+          : undefined,
         models: [...(data.models || [])],
         groups: [...(data.groups || [])],
       };
@@ -1507,6 +1529,7 @@ const EditChannelModal = (props) => {
         data.reasoning_effort_filter_enabled ||
         data.force_format ||
         data.force_stream ||
+        data.http1_image_enabled ||
         data.restore_response_model ||
         data.cache_enabled ||
         data.cache_override_enabled ||
@@ -2075,6 +2098,18 @@ const EditChannelModal = (props) => {
   const submit = async () => {
     const formValues = formApiRef.current ? formApiRef.current.getValues() : {};
     let localInputs = { ...formValues };
+    const imageHTTP1Enabled =
+      localInputs.http1_image_enabled ?? inputs.http1_image_enabled;
+    const imageMinBytes = Math.round(
+      Number(localInputs.http1_image_min_mib ?? inputs.http1_image_min_mib) * MIB,
+    );
+    if (
+      imageHTTP1Enabled &&
+      (!Number.isSafeInteger(imageMinBytes) || imageMinBytes < 1)
+    ) {
+      showError(t('请输入有效的含图请求大小阈值'));
+      return;
+    }
     localInputs.param_override = inputs.param_override;
     localInputs.reasoning_effort_filter_enabled =
       (localInputs.reasoning_effort_filter_enabled ??
@@ -2375,6 +2410,7 @@ const EditChannelModal = (props) => {
       ...existingChannelExtraSettings,
       force_format: localInputs.force_format || false,
       force_stream: localInputs.force_stream === true,
+      http1_image_min_bytes: imageHTTP1Enabled ? imageMinBytes : undefined,
       restore_response_model: localInputs.restore_response_model === true,
       proxy: localInputs.proxy || '',
       pass_through_body_enabled: localInputs.pass_through_body_enabled || false,
@@ -2477,6 +2513,8 @@ const EditChannelModal = (props) => {
     // 与界面上的同一配置重复展示。
     const channelReviewValues = {
       ...localInputs,
+      http1_image_enabled: imageHTTP1Enabled,
+      http1_image_min_mib: imageHTTP1Enabled ? imageMinBytes / MIB : undefined,
       models: [...(localInputs.models || [])],
       groups: [...(localInputs.groups || [])],
     };
@@ -2484,6 +2522,8 @@ const EditChannelModal = (props) => {
     // 清理不需要发送到后端的字段
     delete localInputs.force_format;
     delete localInputs.force_stream;
+    delete localInputs.http1_image_enabled;
+    delete localInputs.http1_image_min_mib;
     delete localInputs.restore_response_model;
     delete localInputs.proxy;
     delete localInputs.pass_through_body_enabled;
@@ -3518,6 +3558,28 @@ const EditChannelModal = (props) => {
                       extraText={t(
                         '始终向上游发送流式请求；客户端请求非流式时，服务端会聚合完整响应后返回。与透传请求体互斥。',
                       )}
+                    />
+                  )}
+
+                  <Form.Switch
+                    field='http1_image_enabled'
+                    label={t('大图请求使用 HTTP/1.1')}
+                    checkedText={t('开')}
+                    uncheckedText={t('关')}
+                    onChange={(value) =>
+                      handleChannelSettingsChange('http1_image_enabled', value)
+                    }
+                  />
+                  {inputs.http1_image_enabled && (
+                    <Form.InputNumber
+                      field='http1_image_min_mib'
+                      label={t('含图请求体大小阈值（MiB）')}
+                      initValue={inputs.http1_image_min_mib}
+                      min={0}
+                      step={0.25}
+                      onChange={(value) =>
+                        handleChannelSettingsChange('http1_image_min_mib', value)
+                      }
                     />
                   )}
 
